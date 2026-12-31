@@ -143,6 +143,9 @@ func (e *EscalationMachine) ValidateSplit(parentSplitDepth int, children []Split
 	if parentSplitDepth >= maxSplitDepth {
 		return fmt.Errorf("max split depth (%d) reached", maxSplitDepth)
 	}
+	if len(children) < 2 {
+		return fmt.Errorf("split requires at least 2 children, got %d", len(children))
+	}
 
 	suffixSet := make(map[string]bool, len(children))
 	for _, child := range children {

@@ -1,7 +1,12 @@
 package engine
 
 import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/tzone85/nexus-dispatch/internal/config"
 	"github.com/tzone85/nexus-dispatch/internal/metrics"
@@ -44,8 +49,13 @@ type BudgetGuard struct {
 	billing     config.BillingConfig
 	metricsPath string
 
-	mu     sync.Mutex
-	warned map[string]bool // reqID → warning already surfaced this run
+	mu            sync.Mutex
+	warned        map[string]bool    // reqID → warning already surfaced this run
+	cacheValid    bool
+	cachedSize    int64
+	cachedModTime time.Time
+	spendByReq    map[string]float64 // reqID → cumulative USD spend
+	unscopedSpend float64            // entries with empty ReqID
 }
 
 // NewBudgetGuard builds a guard pricing metrics from metricsPath. Returns nil
@@ -59,6 +69,7 @@ func NewBudgetGuard(billing config.BillingConfig, metricsPath string) *BudgetGua
 		billing:     billing,
 		metricsPath: metricsPath,
 		warned:      map[string]bool{},
+		spendByReq:  map[string]float64{},
 	}
 }
 
@@ -79,21 +90,12 @@ func (g *BudgetGuard) Check(reqID string) BudgetStatus {
 		WarnUSD:   g.billing.BudgetUSD * g.warnPct() / 100,
 	}
 
-	entries, err := metrics.NewRecorder(g.metricsPath).ReadAll()
-	if err != nil {
-		// A missing ledger is reported by ReadAll as (nil, nil), so reaching
-		// here means a real read/parse failure and actual spend is unknown.
-		// Reporting $0 would fail open and silently disable the cap, so flag the
-		// check as undetermined and let the caller pause for review instead.
+	spent, ok := g.spentForReq(reqID)
+	if !ok {
 		status.Undetermined = true
 		return status
 	}
-	for _, e := range entries {
-		if e.ReqID != "" && e.ReqID != reqID {
-			continue
-		}
-		status.SpentUSD += g.costFor(e.Model, e.TokensIn, e.TokensOut)
-	}
+	status.SpentUSD = spent
 
 	switch {
 	case status.SpentUSD >= status.BudgetUSD:
@@ -102,6 +104,84 @@ func (g *BudgetGuard) Check(reqID string) BudgetStatus {
 		status.State = BudgetWarn
 	}
 	return status
+}
+
+// spentForReq returns the cached cumulative spend for reqID, incrementally
+// tailing metrics.jsonl when it has grown since the last check. Returns (0, false)
+// on any non-ENOENT I/O or scanner error so callers fail closed.
+func (g *BudgetGuard) spentForReq(reqID string) (float64, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	info, err := os.Stat(g.metricsPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			g.cacheValid = false
+			return 0, true
+		}
+		g.cacheValid = false
+		return 0, false
+	}
+	if info.IsDir() {
+		g.cacheValid = false
+		return 0, false
+	}
+
+	if g.cacheValid && info.Size() == g.cachedSize && info.ModTime().Equal(g.cachedModTime) {
+		return g.spendByReq[reqID] + g.unscopedSpend, true
+	}
+
+	// If the file only grew, read incrementally from the previous offset;
+	// if it shrank or was rewritten, reload from byte 0.
+	offset := int64(0)
+	if g.cacheValid && info.Size() > g.cachedSize {
+		offset = g.cachedSize
+	} else {
+		g.spendByReq = map[string]float64{}
+		g.unscopedSpend = 0
+	}
+
+	f, err := os.Open(g.metricsPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			g.cacheValid = false
+			return 0, true
+		}
+		g.cacheValid = false
+		return 0, false
+	}
+	defer func() { _ = f.Close() }()
+
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			g.cacheValid = false
+			return 0, false
+		}
+	}
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for scanner.Scan() {
+		var entry metrics.MetricEntry
+		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+			continue
+		}
+		cost := g.costFor(entry.Model, entry.TokensIn, entry.TokensOut)
+		if entry.ReqID == "" {
+			g.unscopedSpend += cost
+		} else {
+			g.spendByReq[entry.ReqID] += cost
+		}
+	}
+	if err := scanner.Err(); err != nil && err != io.EOF {
+		g.cacheValid = false
+		return 0, false
+	}
+
+	g.cachedSize = info.Size()
+	g.cachedModTime = info.ModTime()
+	g.cacheValid = true
+	return g.spendByReq[reqID] + g.unscopedSpend, true
 }
 
 // MarkWarned records that the warning for reqID has been surfaced and reports

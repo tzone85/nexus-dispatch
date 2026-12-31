@@ -81,13 +81,19 @@ func (s *Server) BuildSnapshot() (StateSnapshot, error) {
 	}
 	snap.Requirements = reqs
 
-	// Collect stories for visible requirements
-	for _, req := range reqs {
-		stories, err := s.projStore.ListStories(state.StoryFilter{ReqID: req.ID})
-		if err != nil {
-			continue
+	// Collect stories for visible requirements in a single query instead of N+1.
+	if len(reqs) > 0 {
+		reqSet := make(map[string]struct{}, len(reqs))
+		for _, req := range reqs {
+			reqSet[req.ID] = struct{}{}
 		}
-		snap.Stories = append(snap.Stories, stories...)
+		if allStories, err := s.projStore.ListStories(state.StoryFilter{}); err == nil {
+			for _, st := range allStories {
+				if _, ok := reqSet[st.ReqID]; ok {
+					snap.Stories = append(snap.Stories, st)
+				}
+			}
+		}
 	}
 
 	// Pre-split each story's acceptance criteria into readable items for the UI.

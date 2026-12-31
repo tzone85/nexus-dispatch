@@ -161,7 +161,8 @@ func DetectScanners(repoDir string) []Scanner {
 // relPath makes an absolute scanner path repo-relative for stable, readable
 // findings. Paths already relative (or outside repoDir) are returned cleaned.
 func relPath(repoDir, p string) string {
-	if rel, err := filepath.Rel(repoDir, p); err == nil && !strings.HasPrefix(rel, "..") {
+	if rel, err := filepath.Rel(repoDir, p); err == nil &&
+		rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return rel
 	}
 	return p
@@ -236,17 +237,31 @@ func parseGitleaks(out []byte, repoDir string) ([]Finding, error) {
 // ansiEscape matches ANSI SGR/CSI escape sequences (e.g. "\x1b[90m").
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
-// extractJSONArray returns the outermost JSON array in out. Gitleaks (and
-// other colourising tools) interleave ANSI-coloured log lines with the JSON
-// report on the same stream; escape sequences are stripped first (they
-// contain '[' themselves), then the payload is sliced from the first '[' to
-// the last ']'. Returns the stripped output unchanged when no array brackets
-// exist so the caller still surfaces a parse error with the real content.
+// extractJSONArray returns the valid JSON array embedded in out. Gitleaks (and
+// other colourising tools) interleave ANSI-coloured log lines (which may
+// themselves contain brackets like "[INFO]") with the JSON report on the same
+// stream. Strip ANSI escapes first, then locate the valid JSON array candidate
+// using json.Valid so bracketed log prefixes cannot corrupt the slice.
 func extractJSONArray(out []byte) []byte {
 	clean := ansiEscape.ReplaceAll(out, nil)
-	start := bytes.IndexByte(clean, '[')
 	end := bytes.LastIndexByte(clean, ']')
-	if start == -1 || end == -1 || end < start {
+	if end == -1 {
+		return clean
+	}
+	// Try candidate '[' positions from earliest to latest; return the first
+	// slice that is valid JSON (handles "[INFO] ...\n[{\"a\":1}]" cleanly).
+	for i := 0; i <= end; i++ {
+		if clean[i] != '[' {
+			continue
+		}
+		candidate := clean[i : end+1]
+		if json.Valid(candidate) {
+			return candidate
+		}
+	}
+	// Fallback to outermost brackets so callers still get a useful parse error.
+	start := bytes.IndexByte(clean, '[')
+	if start == -1 || end < start {
 		return clean
 	}
 	return clean[start : end+1]

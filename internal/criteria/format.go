@@ -116,12 +116,14 @@ func isAbbreviation(segment string) bool {
 	for wordStart > 0 && !isSpace(segment[wordStart-1]) {
 		wordStart--
 	}
-	word := strings.ToLower(segment[wordStart:end])
+	word := strings.TrimLeft(strings.ToLower(segment[wordStart:end]), "([{\"'")
 	return abbreviations[word]
 }
 
 // stripMarker removes a single leading list marker: "-", "*", "•", "–", or an
-// ordinal like "1." / "2)".
+// ordinal like "1." / "2)". ASCII markers ("-", "*", "1.", "2)") require
+// trailing whitespace (or end of string) so CLI flags ("-v"), negative numbers
+// ("-1"), pointers ("*User"), and decimals ("3.14") are never corrupted.
 func stripMarker(line string) string {
 	s := strings.TrimSpace(line)
 	if s == "" {
@@ -129,7 +131,9 @@ func stripMarker(line string) string {
 	}
 	switch s[0] {
 	case '-', '*':
-		return strings.TrimSpace(s[1:])
+		if len(s) == 1 || isSpace(s[1]) {
+			return strings.TrimSpace(s[1:])
+		}
 	}
 	// Unicode bullet/dash glyphs.
 	for _, glyph := range []string{"•", "–", "—", "‣", "·"} {
@@ -137,13 +141,16 @@ func stripMarker(line string) string {
 			return strings.TrimSpace(s[len(glyph):])
 		}
 	}
-	// Ordinal marker: digits followed by '.' or ')'.
+	// Ordinal marker: digits followed by '.' or ')' and whitespace (or end).
 	digits := 0
 	for digits < len(s) && s[digits] >= '0' && s[digits] <= '9' {
 		digits++
 	}
 	if digits > 0 && digits < len(s) && (s[digits] == '.' || s[digits] == ')') {
-		return strings.TrimSpace(s[digits+1:])
+		next := digits + 1
+		if next == len(s) || isSpace(s[next]) {
+			return strings.TrimSpace(s[next:])
+		}
 	}
 	return s
 }
