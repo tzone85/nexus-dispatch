@@ -115,11 +115,21 @@ func IsCapacityError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if IsFatalAPIError(err) {
+		return false
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
-		if apiErr.StatusCode == 429 || apiErr.StatusCode == 503 || apiErr.StatusCode == 529 {
+		switch apiErr.StatusCode {
+		case 429, 503, 529:
 			return true
+		case 404:
+			return false
 		}
+	}
+	var qe *QuotaError
+	if errors.As(err, &qe) && qe.StatusCode == 429 {
+		return true
 	}
 	// Fall back to scanning the error text: the Ollama HTTP client stringifies
 	// the server's overload / busy / loading / OOM envelope into a plain error

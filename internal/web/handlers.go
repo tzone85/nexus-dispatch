@@ -2,7 +2,9 @@
 package web
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
@@ -467,29 +469,25 @@ func (s *Server) handleMergeStory(payload json.RawMessage) WSResponse {
 // findRequirement returns a pointer to the matching Requirement, or nil if not found.
 // Returns (nil, error) on store failure.
 func (s *Server) findRequirement(reqID string) (*state.Requirement, error) {
-	reqs, err := s.projStore.ListRequirementsFiltered(state.ReqFilter{})
+	req, err := s.projStore.GetRequirement(reqID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	for i := range reqs {
-		if reqs[i].ID == reqID {
-			return &reqs[i], nil
-		}
-	}
-	return nil, nil
+	return &req, nil
 }
 
 // findStory returns a pointer to the matching Story, or nil if not found.
 // Returns (nil, error) on store failure.
 func (s *Server) findStory(storyID string) (*state.Story, error) {
-	stories, err := s.projStore.ListStories(state.StoryFilter{})
+	story, err := s.projStore.GetStory(storyID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	for i := range stories {
-		if stories[i].ID == storyID {
-			return &stories[i], nil
-		}
-	}
-	return nil, nil
+	return &story, nil
 }

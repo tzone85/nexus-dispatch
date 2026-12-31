@@ -894,18 +894,25 @@ func TestCountRetries(t *testing.T) {
 	defer es.Close()
 	defer ps.Close()
 
+	reqEvt := state.NewEvent(state.EventReqSubmitted, "system", "", map[string]any{"id": "r-1", "title": "R", "description": "D"})
+	stEvt := state.NewEvent(state.EventStoryCreated, "tl", "s-001", map[string]any{"id": "s-001", "req_id": "r-1", "title": "S", "complexity": 1})
+	_ = es.Append(reqEvt)
+	_ = ps.Project(reqEvt)
+	_ = es.Append(stEvt)
+	_ = ps.Project(stEvt)
+
 	// Seed review and QA fail events
 	for _, evtType := range []state.EventType{state.EventStoryReviewFailed, state.EventStoryReviewFailed, state.EventStoryQAFailed} {
-		es.Append(state.NewEvent(evtType, "agent", "s-001", nil))
+		_ = es.Append(state.NewEvent(evtType, "agent", "s-001", nil))
 	}
 
-	rb := &ReportBuilder{es: es, ps: ps, cfg: config.DefaultConfig()}
-	count, err := rb.countRetries("s-001")
+	rb := NewReportBuilder(es, ps, config.DefaultConfig())
+	report, err := rb.Build("r-1")
 	if err != nil {
-		t.Fatalf("countRetries: %v", err)
+		t.Fatalf("Build: %v", err)
 	}
-	if count != 3 {
-		t.Errorf("expected 3 retries, got %d", count)
+	if len(report.Stories) != 1 || report.Stories[0].RetryCount != 3 {
+		t.Errorf("expected 3 retries on s-001, got %+v", report.Stories)
 	}
 }
 

@@ -24,7 +24,31 @@ import (
 // "../../etc/passwd" would otherwise let a file_contains check probe the
 // host filesystem.
 func resolveWorkDirPath(workDir, rel string) (string, error) {
-	return sanitize.SafeJoin(workDir, rel)
+	joined, err := sanitize.SafeJoin(workDir, rel)
+	if err != nil {
+		return "", err
+	}
+	// Resolve symlinks on existing paths so a symlink inside workDir pointing
+	// outside (e.g. /etc/passwd) cannot pass file_exists / file_contains.
+	realRoot, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return joined, nil
+	}
+	realJoined, err := filepath.EvalSymlinks(joined)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return joined, nil
+		}
+		return "", fmt.Errorf("resolve path %q: %w", rel, err)
+	}
+	prefix := realRoot
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if realJoined != realRoot && !strings.HasPrefix(realJoined, prefix) {
+		return "", fmt.Errorf("path %q resolves outside work directory", rel)
+	}
+	return realJoined, nil
 }
 
 // Evaluate runs a single criterion check against the given working directory.
@@ -305,12 +329,19 @@ func IsCommandAllowed(cmd string) bool {
 	if trimmed == "" {
 		return false
 	}
-	// Reject shell metacharacters that can chain commands or redirect.
-	if strings.ContainsAny(trimmed, ";&|`$<>") {
+	// Reject shell metacharacters and control characters that can chain
+	// commands, redirect output, or smuggle a second line.
+	if strings.ContainsAny(trimmed, ";&|`$<>\n\r\x00\\") {
 		return false
 	}
 	for _, prefix := range allowedCommandPrefixes {
-		if strings.HasPrefix(trimmed, prefix) {
+		if !strings.HasPrefix(trimmed, prefix) {
+			continue
+		}
+		if strings.HasSuffix(prefix, " ") || strings.HasSuffix(prefix, "/") {
+			return true
+		}
+		if len(trimmed) == len(prefix) || trimmed[len(prefix)] == ' ' || trimmed[len(prefix)] == '\t' {
 			return true
 		}
 	}
@@ -417,13 +448,17 @@ func untrackedFiles(workDir string) map[string]struct{} {
 	return files
 }
 
+var (
+	coverageRe  = regexp.MustCompile(`coverage:\s+([\d.]+)%`)
+	funcTotalRe = regexp.MustCompile(`total:\s+\(statements\)\s+([\d.]+)%`)
+)
+
 // parseCoverage extracts the coverage percentage from go test -cover output.
 // Returns -1 if not found. NOTE: this reads only the FIRST "coverage:" line;
 // for a multi-package target use coverageTotal, which is statement-weighted
 // across the whole profile. parseCoverage remains as a single-package fallback.
 func parseCoverage(output string) float64 {
-	re := regexp.MustCompile(`coverage:\s+([\d.]+)%`)
-	match := re.FindStringSubmatch(output)
+	match := coverageRe.FindStringSubmatch(output)
 	if len(match) < 2 {
 		return -1
 	}
@@ -450,8 +485,7 @@ func coverageTotal(ctx context.Context, workDir, profilePath string) float64 {
 // `go tool cover -func` output (e.g. "total:\t(statements)\t81.6%"). Returns -1
 // if not found.
 func parseFuncTotal(output string) float64 {
-	re := regexp.MustCompile(`total:\s+\(statements\)\s+([\d.]+)%`)
-	match := re.FindStringSubmatch(output)
+	match := funcTotalRe.FindStringSubmatch(output)
 	if len(match) < 2 {
 		return -1
 	}

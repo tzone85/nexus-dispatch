@@ -83,14 +83,26 @@ func (kb *KnowledgeBase) Covers(id string) bool {
 }
 
 // Add returns a NEW KnowledgeBase with the rule appended and the version bumped.
-// Adding a rule whose ID already exists is a no-op (returns an equivalent copy).
-// The receiver is never mutated.
+// Adding a rule with an empty ID or an ID that already exists is a no-op
+// (returns an equivalent deep copy). The receiver is never mutated.
 func (kb *KnowledgeBase) Add(rule VulnRule) *KnowledgeBase {
 	rules := make([]VulnRule, len(kb.Rules))
-	copy(rules, kb.Rules)
+	for i, r := range kb.Rules {
+		if r.Languages != nil {
+			langs := make([]string, len(r.Languages))
+			copy(langs, r.Languages)
+			r.Languages = langs
+		}
+		rules[i] = r
+	}
 	next := &KnowledgeBase{Version: kb.Version, Rules: rules}
-	if kb.Has(rule.ID) {
+	if rule.ID == "" || kb.Has(rule.ID) {
 		return next
+	}
+	if rule.Languages != nil {
+		langs := make([]string, len(rule.Languages))
+		copy(langs, rule.Languages)
+		rule.Languages = langs
 	}
 	next.Rules = append(next.Rules, rule)
 	next.Version = kb.Version + 1

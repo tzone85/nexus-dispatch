@@ -23,15 +23,29 @@ func (g *DAG) AddNode(id string) {
 }
 
 // AddEdge records that `from` depends on `to`.
-// Both nodes should already exist via AddNode.
+// Both endpoints are registered as nodes if not already present, and duplicate
+// edges are ignored so Export and TopologicalSort remain consistent.
 func (g *DAG) AddEdge(from, to string) {
+	g.nodes[from] = true
+	g.nodes[to] = true
+	for _, existing := range g.edges[from] {
+		if existing == to {
+			return
+		}
+	}
 	g.edges[from] = append(g.edges[from], to)
 }
 
-// DependenciesOf returns the direct dependencies of the given node.
+// DependenciesOf returns a copy of the direct dependencies of the given node.
 // Returns nil if the node has no dependencies.
 func (g *DAG) DependenciesOf(id string) []string {
-	return g.edges[id]
+	deps := g.edges[id]
+	if len(deps) == 0 {
+		return nil
+	}
+	out := make([]string, len(deps))
+	copy(out, deps)
+	return out
 }
 
 // NodeCount returns the number of nodes in the graph.

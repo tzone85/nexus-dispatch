@@ -119,15 +119,36 @@ func (rb *ReportBuilder) Build(reqID string) (ReportData, error) {
 		return ReportData{}, fmt.Errorf("list stories for %s: %w", reqID, err)
 	}
 
-	reportStories, err := rb.buildStories(stories)
+	allEvents, err := rb.es.List(state.EventFilter{})
 	if err != nil {
-		return ReportData{}, fmt.Errorf("build stories: %w", err)
+		return ReportData{}, fmt.Errorf("list events: %w", err)
 	}
 
-	effort := rb.buildEffort(reqID, stories)
-	timeline := rb.buildTimeline(reqID, stories)
-	agentStats := rb.buildAgentStats(stories)
-	llmUsage := rb.buildLLMUsage(reqID)
+	// Single-pass aggregation of per-story escalations and retries.
+	storyIDSet := make(map[string]string, len(stories))
+	for _, s := range stories {
+		storyIDSet[s.ID] = s.Title
+	}
+	escalationsByStory := make(map[string]int, len(stories))
+	retriesByStory := make(map[string]int, len(stories))
+	for _, evt := range allEvents {
+		if _, owned := storyIDSet[evt.StoryID]; !owned {
+			continue
+		}
+		switch evt.Type {
+		case state.EventStoryEscalated:
+			escalationsByStory[evt.StoryID]++
+		case state.EventStoryReviewFailed, state.EventStoryQAFailed:
+			retriesByStory[evt.StoryID]++
+		}
+	}
+
+	reportStories := rb.buildStoriesFromCounts(stories, escalationsByStory, retriesByStory)
+	metricEntries := rb.readMetricEntries()
+	effort := rb.buildEffortFromMetrics(reqID, stories, metricEntries)
+	timeline := rb.buildTimelineFromEvents(reqID, storyIDSet, allEvents)
+	agentStats := rb.buildAgentStatsFromCounts(stories, escalationsByStory)
+	llmUsage := rb.buildLLMUsageFromMetrics(reqID, metricEntries)
 
 	status := rb.classifyStatus(req, reportStories)
 
@@ -147,27 +168,11 @@ func (rb *ReportBuilder) Build(reqID string) (ReportData, error) {
 	}, nil
 }
 
-// buildStories converts state.Story slice into []ReportStory by querying
-// event counts for escalations and retries for each story.
-func (rb *ReportBuilder) buildStories(stories []state.Story) ([]ReportStory, error) {
+// buildStoriesFromCounts converts state.Story slice into []ReportStory using
+// pre-aggregated escalation and retry counts.
+func (rb *ReportBuilder) buildStoriesFromCounts(stories []state.Story, escalations, retries map[string]int) []ReportStory {
 	result := make([]ReportStory, 0, len(stories))
-
 	for _, s := range stories {
-		escalations, err := rb.es.List(state.EventFilter{
-			Type:    state.EventStoryEscalated,
-			StoryID: s.ID,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("list escalations for story %s: %w", s.ID, err)
-		}
-
-		retries, err := rb.countRetries(s.ID)
-		if err != nil {
-			return nil, fmt.Errorf("count retries for story %s: %w", s.ID, err)
-		}
-
-		duration := rb.storyDuration(s)
-
 		result = append(result, ReportStory{
 			ID:              s.ID,
 			Title:           s.Title,
@@ -176,36 +181,13 @@ func (rb *ReportBuilder) buildStories(stories []state.Story) ([]ReportStory, err
 			PRUrl:           s.PRUrl,
 			PRNumber:        s.PRNumber,
 			Wave:            s.Wave,
-			EscalationCount: len(escalations),
-			RetryCount:      retries,
-			Duration:        duration,
+			EscalationCount: escalations[s.ID],
+			RetryCount:      retries[s.ID],
+			Duration:        rb.storyDuration(s),
 			EscalationTier:  s.EscalationTier,
 		})
 	}
-
-	return result, nil
-}
-
-// countRetries returns the total number of review and QA failures for a story,
-// which represent retry attempts.
-func (rb *ReportBuilder) countRetries(storyID string) (int, error) {
-	reviewFails, err := rb.es.List(state.EventFilter{
-		Type:    state.EventStoryReviewFailed,
-		StoryID: storyID,
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	qaFails, err := rb.es.List(state.EventFilter{
-		Type:    state.EventStoryQAFailed,
-		StoryID: storyID,
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	return len(reviewFails) + len(qaFails), nil
+	return result
 }
 
 // storyDuration computes elapsed time from story creation to merge.
@@ -221,9 +203,9 @@ func (rb *ReportBuilder) storyDuration(s state.Story) time.Duration {
 	return d
 }
 
-// buildEffort maps the stories to StoryEstimate values and calls CalculateCostWithTokens
-// using actual token usage from the metrics store when available.
-func (rb *ReportBuilder) buildEffort(reqID string, stories []state.Story) Estimate {
+// buildEffortFromMetrics maps the stories to StoryEstimate values and calls
+// CalculateCostWithTokens using actual token usage from the pre-loaded metrics.
+func (rb *ReportBuilder) buildEffortFromMetrics(reqID string, stories []state.Story, entries []metrics.MetricEntry) Estimate {
 	estimates := make([]StoryEstimate, 0, len(stories))
 	for _, s := range stories {
 		estimates = append(estimates, StoryEstimate{
@@ -233,19 +215,15 @@ func (rb *ReportBuilder) buildEffort(reqID string, stories []state.Story) Estima
 		})
 	}
 
-	// Sum actual token usage from the metrics store for THIS requirement.
-	inputTokens, outputTokens := rb.sumTokenUsage(reqID)
+	inputTokens, outputTokens := sumTokenUsageEntries(entries, reqID)
 	return CalculateCostWithTokens(estimates, rb.cfg.Billing, 0, inputTokens, outputTokens)
 }
 
-// sumTokenUsage reads the metrics.jsonl file and sums token counts for reqID.
-// metrics.jsonl is shared across every requirement ever run, so entries owned
-// by other requirements must be excluded or the report's effort cost
-// cross-counts their spend (buildLLMUsage and BudgetGuard.Check scope the same
-// file the same way). Entries with an empty ReqID (older records) are included.
-// Returns (0, 0) if the file doesn't exist or can't be read.
 func (rb *ReportBuilder) sumTokenUsage(reqID string) (inputTokens, outputTokens int) {
-	entries := rb.readMetricEntries()
+	return sumTokenUsageEntries(rb.readMetricEntries(), reqID)
+}
+
+func sumTokenUsageEntries(entries []metrics.MetricEntry, reqID string) (inputTokens, outputTokens int) {
 	for _, e := range entries {
 		if e.ReqID != "" && e.ReqID != reqID {
 			continue
@@ -271,8 +249,7 @@ func (rb *ReportBuilder) readMetricEntries() []metrics.MetricEntry {
 	return entries
 }
 
-func (rb *ReportBuilder) buildLLMUsage(reqID string) []StoryLLMUsage {
-	entries := rb.readMetricEntries()
+func (rb *ReportBuilder) buildLLMUsageFromMetrics(reqID string, entries []metrics.MetricEntry) []StoryLLMUsage {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -325,21 +302,14 @@ func (rb *ReportBuilder) llmCostForModel(model string, inputTokens, outputTokens
 	return CalculateLLMCost(rb.cfg.Billing, inputTokens, outputTokens)
 }
 
-// buildTimeline builds an ordered list of significant delivery events.
-// It includes requirement lifecycle events and key story events.
-func (rb *ReportBuilder) buildTimeline(reqID string, stories []state.Story) []TimelineEntry {
+// buildTimelineFromEvents builds an ordered list of significant delivery events
+// in a single pass over the pre-fetched event stream.
+func (rb *ReportBuilder) buildTimelineFromEvents(reqID string, storyIDSet map[string]string, events []state.Event) []TimelineEntry {
 	var entries []TimelineEntry
 
-	// Collect relevant event types for the requirement level
-	reqEventTypes := []state.EventType{
-		state.EventReqSubmitted,
-		state.EventReqPlanned,
-		state.EventReqCompleted,
-		state.EventReqPaused,
-	}
-	for _, evtType := range reqEventTypes {
-		evts, _ := rb.es.List(state.EventFilter{Type: evtType})
-		for _, evt := range evts {
+	for _, evt := range events {
+		switch evt.Type {
+		case state.EventReqSubmitted, state.EventReqPlanned, state.EventReqCompleted, state.EventReqPaused:
 			payload := state.DecodePayload(evt.Payload)
 			if id, _ := payload["id"].(string); id == reqID {
 				entries = append(entries, TimelineEntry{
@@ -348,51 +318,25 @@ func (rb *ReportBuilder) buildTimeline(reqID string, stories []state.Story) []Ti
 					Description: rb.describeReqEvent(evt.Type),
 				})
 			}
-		}
-	}
-
-	// Collect significant story events
-	storyEventTypes := []state.EventType{
-		state.EventStoryMerged,
-		state.EventStoryEscalated,
-		state.EventStoryPRCreated,
-		state.EventStoryReviewFailed,
-		state.EventStoryQAFailed,
-	}
-	storyIDSet := make(map[string]string, len(stories))
-	for _, s := range stories {
-		storyIDSet[s.ID] = s.Title
-	}
-
-	// Previously this loop issued one List per (event-type × story-id) pair
-	// — 5 × len(stories) sequential queries. On JSONL stores that's 5N file
-	// reads; on SQLite it's 5N transactions. Issue ONE List per event type
-	// (no StoryID filter), then filter against storyIDSet in memory: 5
-	// queries total regardless of story count.
-	for _, evtType := range storyEventTypes {
-		evts, _ := rb.es.List(state.EventFilter{Type: evtType})
-		for _, evt := range evts {
-			storyTitle, owned := storyIDSet[evt.StoryID]
-			if !owned {
-				continue
+		case state.EventStoryMerged, state.EventStoryEscalated, state.EventStoryPRCreated, state.EventStoryReviewFailed, state.EventStoryQAFailed:
+			if storyTitle, owned := storyIDSet[evt.StoryID]; owned {
+				entries = append(entries, TimelineEntry{
+					Timestamp:   evt.Timestamp,
+					EventType:   string(evt.Type),
+					StoryID:     evt.StoryID,
+					Description: rb.describeStoryEvent(evt.Type, storyTitle),
+				})
 			}
-			entries = append(entries, TimelineEntry{
-				Timestamp:   evt.Timestamp,
-				EventType:   string(evt.Type),
-				StoryID:     evt.StoryID,
-				Description: rb.describeStoryEvent(evt.Type, storyTitle),
-			})
 		}
 	}
 
-	// Sort by timestamp ascending
 	sortTimelineEntries(entries)
-
 	return entries
 }
 
-// buildAgentStats aggregates per-agent work across all stories.
-func (rb *ReportBuilder) buildAgentStats(stories []state.Story) []AgentStat {
+// buildAgentStatsFromCounts aggregates per-agent work across all stories using
+// pre-aggregated escalation counts.
+func (rb *ReportBuilder) buildAgentStatsFromCounts(stories []state.Story, escalations map[string]int) []AgentStat {
 	statsMap := make(map[string]*AgentStat)
 
 	for _, s := range stories {
@@ -405,18 +349,14 @@ func (rb *ReportBuilder) buildAgentStats(stories []state.Story) []AgentStat {
 			statsMap[s.AgentID] = stat
 		}
 		stat.StoriesWorked++
-
-		escalations, _ := rb.es.List(state.EventFilter{
-			Type:    state.EventStoryEscalated,
-			StoryID: s.ID,
-		})
-		stat.Escalations += len(escalations)
+		stat.Escalations += escalations[s.ID]
 	}
 
 	result := make([]AgentStat, 0, len(statsMap))
 	for _, stat := range statsMap {
 		result = append(result, *stat)
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].AgentID < result[j].AgentID })
 	return result
 }
 
@@ -480,15 +420,8 @@ func (rb *ReportBuilder) describeStoryEvent(evtType state.EventType, storyTitle 
 }
 
 // sortTimelineEntries sorts entries in-place by timestamp ascending.
-// Uses a simple insertion sort — timeline lengths are small (< 100 entries).
 func sortTimelineEntries(entries []TimelineEntry) {
-	for i := 1; i < len(entries); i++ {
-		key := entries[i]
-		j := i - 1
-		for j >= 0 && entries[j].Timestamp.After(key.Timestamp) {
-			entries[j+1] = entries[j]
-			j--
-		}
-		entries[j+1] = key
-	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].Timestamp.Before(entries[j].Timestamp)
+	})
 }

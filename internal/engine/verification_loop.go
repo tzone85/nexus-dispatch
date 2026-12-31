@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -288,26 +290,29 @@ func parseGoTestJSON(output string) (passing, failing, total int) {
 func scanForHallucinations(repoDir string) []string {
 	var found []string
 	//nolint:errcheck // best-effort hallucination scan; callback handles per-path errors
-	filepath.Walk(repoDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	filepath.WalkDir(repoDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return nil
 		}
-		// Skip non-source files and common dirs
-		rel, _ := filepath.Rel(repoDir, path)
-		if strings.Contains(rel, "node_modules") || strings.Contains(rel, ".git") ||
-			strings.Contains(rel, "dist") || strings.Contains(rel, "build") {
+		if d.IsDir() {
+			if path != repoDir && isIgnoredScanDir(d.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
 		if !isSourceExt(ext) {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G122 G304 -- best-effort read-only scan of the local repo tree; a TOCTOU race only skips a file
+		f, err := os.Open(path) // #nosec G122 G304 -- best-effort read-only scan of the local repo tree; a TOCTOU race only skips a file
 		if err != nil {
 			return nil
 		}
-		firstLine := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
+		line, _ := bufio.NewReaderSize(f, 4096).ReadString('\n')
+		_ = f.Close()
+		firstLine := strings.TrimSpace(line)
 		if isHallucinationLine(firstLine) {
+			rel, _ := filepath.Rel(repoDir, path)
 			found = append(found, rel)
 		}
 		return nil

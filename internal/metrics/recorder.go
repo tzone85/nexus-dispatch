@@ -136,7 +136,7 @@ func (r *Recorder) ReadAll() ([]MetricEntry, error) {
 	var entries []MetricEntry
 	scanner := bufio.NewScanner(f)
 	// Allow long lines (large prompts truncated upstream, but be forgiving).
-	scanner.Buffer(make([]byte, 1<<20), 1<<20)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for scanner.Scan() {
 		var entry MetricEntry
 		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {

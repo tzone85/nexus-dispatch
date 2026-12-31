@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/tzone85/nexus-dispatch/internal/state"
@@ -74,7 +75,7 @@ func BuildTimeline(req state.Requirement, stories []state.Story, events []state.
 	ended := map[string]time.Time{}
 
 	for _, evt := range events {
-		if !timelineEventBelongs(evt, req.ID, storyByID) || timelineSkip[evt.Type] {
+		if timelineSkip[evt.Type] || !timelineEventBelongs(evt, req.ID, storyByID) {
 			continue
 		}
 		if tl.Start.IsZero() || evt.Timestamp.Before(tl.Start) {
@@ -99,6 +100,10 @@ func BuildTimeline(req state.Requirement, stories []state.Story, events []state.
 			Label:   timelineLabel(evt, storyByID),
 		})
 	}
+
+	sort.SliceStable(tl.Entries, func(i, j int) bool {
+		return tl.Entries[i].Time.Before(tl.Entries[j].Time)
+	})
 
 	for _, s := range stories {
 		ts := TimelineStory{

@@ -103,13 +103,17 @@ func lookupHours(complexity int, hoursMap map[int][2]float64, sortedKeys []int) 
 		return hrs
 	}
 	var best int
+	found := false
 	for _, k := range sortedKeys {
 		if k <= complexity {
 			best = k
+			found = true
 		}
 	}
-	if hrs, ok := hoursMap[best]; ok {
-		return hrs
+	if found {
+		if hrs, ok := hoursMap[best]; ok {
+			return hrs
+		}
 	}
 	return [2]float64{1.0, 2.0}
 }
@@ -126,7 +130,8 @@ func sortedFibKeys(hoursMap map[int][2]float64) []int {
 
 // CalculateLLMCost computes the total LLM cost based on token usage and
 // billing rates. Returns 0 for subscription mode (mode != "per_token") or
-// when no rates are configured.
+// when no rates are configured. When multiple model rates are configured, the
+// lexicographically first model name is selected deterministically.
 func CalculateLLMCost(billing config.BillingConfig, inputTokens, outputTokens int) float64 {
 	if billing.LLMCosts.Mode != "per_token" {
 		return 0.0
@@ -134,16 +139,29 @@ func CalculateLLMCost(billing config.BillingConfig, inputTokens, outputTokens in
 	if len(billing.LLMCosts.Rates) == 0 {
 		return 0.0
 	}
-
-	// Sum cost across all configured model rates (typically the user
-	// configures one rate entry for the model they're using).
-	// For estimation, we use the first rate we find.
-	for _, rate := range billing.LLMCosts.Rates {
-		inputCost := float64(inputTokens) / 1000.0 * rate.InputPer1K
-		outputCost := float64(outputTokens) / 1000.0 * rate.OutputPer1K
-		return inputCost + outputCost
+	if inputTokens < 0 {
+		inputTokens = 0
 	}
-	return 0.0
+	if outputTokens < 0 {
+		outputTokens = 0
+	}
+
+	// Pick the lexicographically smallest model key so the fallback rate is
+	// deterministic even when multiple models are configured.
+	firstModel := ""
+	for name := range billing.LLMCosts.Rates {
+		if firstModel == "" || name < firstModel {
+			firstModel = name
+		}
+	}
+	rate := billing.LLMCosts.Rates[firstModel]
+	inputCost := float64(inputTokens) / 1000.0 * rate.InputPer1K
+	outputCost := float64(outputTokens) / 1000.0 * rate.OutputPer1K
+	total := inputCost + outputCost
+	if total < 0 {
+		return 0.0
+	}
+	return total
 }
 
 // CalculateCostWithTokens is like CalculateCost but also incorporates actual

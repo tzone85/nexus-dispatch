@@ -148,20 +148,18 @@ func (r *BayesianRouter) initDefaultPriors() {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.priors) > 0 {
+		return
+	}
 	for k, v := range defaults {
 		r.priors[k] = v
 	}
 }
 
 // InitDefaults sets default priors if no priors are loaded yet.
-// Safe to call multiple times — only initializes if empty.
+// Safe to call multiple times and concurrently — only initializes if empty.
 func (r *BayesianRouter) InitDefaults() {
-	r.mu.RLock()
-	empty := len(r.priors) == 0
-	r.mu.RUnlock()
-	if empty {
-		r.initDefaultPriors()
-	}
+	r.initDefaultPriors()
 }
 
 // getPrior returns a copy of the prior for the given role and tier.
@@ -319,13 +317,18 @@ func (r *BayesianRouter) Load(path string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.priors = make(map[priorKey]BetaPrior, len(entries))
+	loaded := make(map[priorKey]BetaPrior, len(entries))
 	for _, e := range entries {
-		r.priors[priorKey{
+		if math.IsNaN(e.Prior.Alpha) || math.IsInf(e.Prior.Alpha, 0) || e.Prior.Alpha < 0 ||
+			math.IsNaN(e.Prior.Beta) || math.IsInf(e.Prior.Beta, 0) || e.Prior.Beta < 0 {
+			return fmt.Errorf("invalid prior for %s/%s: alpha=%v beta=%v", e.Key.Role, e.Key.Tier, e.Prior.Alpha, e.Prior.Beta)
+		}
+		loaded[priorKey{
 			Role: agent.Role(e.Key.Role),
 			Tier: e.Key.Tier,
 		}] = e.Prior
 	}
+	r.priors = loaded
 
 	return nil
 }

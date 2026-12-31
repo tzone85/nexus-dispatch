@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,18 @@ import (
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
+)
+
+var (
+	skipDirNames = map[string]bool{
+		".git": true, ".hg": true, ".svn": true,
+		"vendor": true, "node_modules": true, ".venv": true,
+		"venv": true, "__pycache__": true, ".tox": true,
+		"dist": true, "build": true, ".next": true,
+		".nuxt": true, "target": true, ".gradle": true,
+		".idea": true, ".vscode": true, ".DS_Store": true,
+	}
+	pythonDepRe = regexp.MustCompile(`^([a-zA-Z0-9_-]+)(?:[=<>!]+(.+))?`)
 )
 
 // sourceExtensions maps file extensions to their language name.
@@ -73,19 +86,18 @@ func countFilesByLanguage(repoPath string) map[string]int {
 	counts := make(map[string]int)
 	totalFiles := 0
 
-	_ = filepath.Walk(repoPath, func(path string, info os.FileInfo, err error) error {
+	_ = filepath.WalkDir(repoPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if info.IsDir() {
-			name := info.Name()
-			if shouldSkipDir(name) {
+		if d.IsDir() {
+			if path != repoPath && shouldSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		totalFiles++
-		ext := strings.ToLower(filepath.Ext(info.Name()))
+		ext := strings.ToLower(filepath.Ext(d.Name()))
 		if lang, ok := sourceExtensions[ext]; ok {
 			counts[lang]++
 		}
@@ -99,15 +111,7 @@ func countFilesByLanguage(repoPath string) map[string]int {
 
 // shouldSkipDir returns true for directories that should not be scanned.
 func shouldSkipDir(name string) bool {
-	skip := map[string]bool{
-		".git": true, ".hg": true, ".svn": true,
-		"vendor": true, "node_modules": true, ".venv": true,
-		"venv": true, "__pycache__": true, ".tox": true,
-		"dist": true, "build": true, ".next": true,
-		".nuxt": true, "target": true, ".gradle": true,
-		".idea": true, ".vscode": true, ".DS_Store": true,
-	}
-	return skip[name] || strings.HasPrefix(name, ".")
+	return skipDirNames[name] || strings.HasPrefix(name, ".")
 }
 
 // detectTechStack determines the primary and secondary languages, build tool,
@@ -552,27 +556,59 @@ func parseDependencies(repoPath, primaryLang string) []Dependency {
 
 // detectSignals identifies noteworthy patterns in the repository.
 func detectSignals(profile *RepoProfile, repoPath string) {
-	// Monorepo detection: multiple go.mod or package.json files
+	// Check static test directories first so we know whether we still need to
+	// search for test files during the single WalkDir pass below.
+	hasTests := false
+	for _, dir := range profile.Test.TestDirs {
+		if _, err := os.Stat(filepath.Join(repoPath, strings.TrimSuffix(dir, "/"))); err == nil {
+			hasTests = true
+			break
+		}
+	}
+
+	// Single WalkDir pass collecting monorepo markers, test-file presence, and
+	// generated-code schema files (previously 6 separate full walks).
 	goModCount := 0
 	pkgJSONCount := 0
-	_ = filepath.Walk(repoPath, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			if info != nil && info.IsDir() && shouldSkipDir(info.Name()) {
+	genSuffixes := []string{".proto", ".swagger.json", ".openapi.json", ".graphql"}
+	genFound := make(map[string]string, len(genSuffixes))
+
+	_ = filepath.WalkDir(repoPath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != repoPath && shouldSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		switch info.Name() {
+		name := d.Name()
+		switch name {
 		case "go.mod":
 			goModCount++
 		case "package.json":
 			pkgJSONCount++
 		}
-		if goModCount > 1 || pkgJSONCount > 3 {
+		if !hasTests && profile.Test.TestFilePattern != "" {
+			if matched, _ := filepath.Match(profile.Test.TestFilePattern, name); matched {
+				hasTests = true
+			}
+		}
+		if len(genFound) < len(genSuffixes) {
+			for _, suffix := range genSuffixes {
+				if _, already := genFound[suffix]; !already && strings.HasSuffix(name, suffix) {
+					rel, _ := filepath.Rel(repoPath, path)
+					genFound[suffix] = rel
+				}
+			}
+		}
+		if (goModCount > 1 || pkgJSONCount > 3) && hasTests && len(genFound) == len(genSuffixes) {
 			return filepath.SkipAll
 		}
 		return nil
 	})
+
 	if goModCount > 1 || pkgJSONCount > 3 {
 		profile.AddSignal("monorepo", "Multiple module/package roots detected — this may be a monorepo", "")
 	}
@@ -582,31 +618,6 @@ func detectSignals(profile *RepoProfile, repoPath string) {
 		profile.AddSignal("vendored", "Vendor directory present — dependencies are vendored", "vendor/")
 	}
 
-	// No test files detected
-	hasTests := false
-	for _, dir := range profile.Test.TestDirs {
-		if _, err := os.Stat(filepath.Join(repoPath, strings.TrimSuffix(dir, "/"))); err == nil {
-			hasTests = true
-			break
-		}
-	}
-	if !hasTests && profile.Test.TestFilePattern != "" {
-		// Walk for test files
-		_ = filepath.Walk(repoPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				if info != nil && info.IsDir() && shouldSkipDir(info.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			matched, _ := filepath.Match(profile.Test.TestFilePattern, info.Name())
-			if matched {
-				hasTests = true
-				return filepath.SkipAll
-			}
-			return nil
-		})
-	}
 	if !hasTests {
 		profile.AddSignal("no_tests", "No test files detected — agents should add tests for any changes", "")
 	}
@@ -622,22 +633,11 @@ func detectSignals(profile *RepoProfile, repoPath string) {
 		profile.AddSignal("docker_compose", "Docker Compose configuration present", "compose.yml")
 	}
 
-	// Generated code markers
-	for _, gen := range []string{".proto", ".swagger.json", ".openapi.json", ".graphql"} {
-		_ = filepath.Walk(repoPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				if info != nil && info.IsDir() && shouldSkipDir(info.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if strings.HasSuffix(info.Name(), gen) {
-				rel, _ := filepath.Rel(repoPath, path)
-				profile.AddSignal("generated_code", "Schema/proto file found — code may be auto-generated", rel)
-				return filepath.SkipAll
-			}
-			return nil
-		})
+	// Generated code markers (emit in deterministic suffix order).
+	for _, suffix := range genSuffixes {
+		if rel, ok := genFound[suffix]; ok {
+			profile.AddSignal("generated_code", "Schema/proto file found — code may be auto-generated", rel)
+		}
 	}
 
 	// Code review graph: if .code-review-graph/graph.db exists, read stats
@@ -1023,8 +1023,7 @@ func parsePythonDependencies(repoPath string) []Dependency {
 				continue
 			}
 			// Parse "package==1.0.0" or "package>=1.0.0" or just "package"
-			re := regexp.MustCompile(`^([a-zA-Z0-9_-]+)(?:[=<>!]+(.+))?`)
-			if m := re.FindStringSubmatch(line); len(m) > 1 {
+			if m := pythonDepRe.FindStringSubmatch(line); len(m) > 1 {
 				deps = append(deps, Dependency{
 					Name:    m[1],
 					Version: m[2],
@@ -1116,19 +1115,20 @@ func parseRustDependencies(repoPath string) []Dependency {
 	return deps
 }
 
-// countFilesInDir counts files (non-recursive) in a directory.
+// countFilesInDir counts files in a directory tree, skipping ignored dirs.
 func countFilesInDir(dir string) int {
 	count := 0
-	_ = filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if info.IsDir() && shouldSkipDir(info.Name()) {
-			return filepath.SkipDir
+		if d.IsDir() {
+			if path != dir && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
 		}
-		if !info.IsDir() {
-			count++
-		}
+		count++
 		return nil
 	})
 	return count

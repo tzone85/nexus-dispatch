@@ -1,5 +1,7 @@
 package graph
 
+import "sort"
+
 // DAGExport is a JSON-serializable representation of the DAG for frontend
 // rendering. Includes nodes with wave assignments and edges.
 type DAGExport struct {
@@ -20,8 +22,8 @@ type EdgeExport struct {
 	To   string `json:"to"`
 }
 
-// Export produces a JSON-serializable DAGExport with wave assignments and
-// edges. Returns an empty export if the DAG contains a cycle.
+// Export produces a deterministic JSON-serializable DAGExport with wave
+// assignments and edges. Returns an empty export if the DAG contains a cycle.
 func (g *DAG) Export() DAGExport {
 	waves, err := g.Waves()
 	if err != nil {
@@ -43,6 +45,7 @@ func (g *DAG) Export() DAGExport {
 			Wave: waveIndex[node],
 		})
 	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 
 	var edges []EdgeExport
 	for from, deps := range g.edges {
@@ -50,6 +53,12 @@ func (g *DAG) Export() DAGExport {
 			edges = append(edges, EdgeExport{From: from, To: to})
 		}
 	}
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].From != edges[j].From {
+			return edges[i].From < edges[j].From
+		}
+		return edges[i].To < edges[j].To
+	})
 
 	wavesCopy := make([][]string, len(waves))
 	for i, w := range waves {

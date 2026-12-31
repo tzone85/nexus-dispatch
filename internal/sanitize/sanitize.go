@@ -3,6 +3,7 @@ package sanitize
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -40,7 +41,11 @@ func Content(raw string) string {
 	stripped := htmlTagRe.ReplaceAllString(raw, " ")
 	collapsed := multiSpaceRe.ReplaceAllString(strings.TrimSpace(stripped), " ")
 	if len(collapsed) > MaxContentLen {
-		return collapsed[:MaxContentLen]
+		n := MaxContentLen
+		for n > 0 && !utf8.RuneStart(collapsed[n]) {
+			n--
+		}
+		return strings.TrimSpace(collapsed[:n])
 	}
 	return collapsed
 }

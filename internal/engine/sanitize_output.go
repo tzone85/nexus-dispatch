@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -147,6 +148,14 @@ func scrubFile(path string) (bool, int, error) {
 	return true, stripIdx, nil
 }
 
+func isIgnoredScanDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", "vendor", "dist", "build":
+		return true
+	}
+	return false
+}
+
 // scrubHallucinationsFromWorktree walks the worktree, runs scrubFile on each
 // source file under it, and returns (filesScrubbed, totalLinesRemoved). It is
 // intended to be called immediately after autoCommit and before gitDiff so
@@ -154,11 +163,14 @@ func scrubFile(path string) (bool, int, error) {
 func scrubHallucinationsFromWorktree(worktreePath string) (int, int) {
 	files := 0
 	lines := 0
-	_ = filepath.Walk(worktreePath, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	_ = filepath.WalkDir(worktreePath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return nil
 		}
-		if strings.Contains(p, ".git/") {
+		if d.IsDir() {
+			if p != worktreePath && isIgnoredScanDir(d.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !isSourceExt(p) {
@@ -188,7 +200,7 @@ func scanFileForConflictMarkers(path string) (bool, error) {
 	}
 	defer f.Close()
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 4*1024), 4*1024*1024)
 	for scanner.Scan() {
 		l := scanner.Text()
 		if strings.HasPrefix(l, "<<<<<<<") ||
@@ -204,11 +216,14 @@ func scanFileForConflictMarkers(path string) (bool, error) {
 // that still contain merge conflict markers. Empty slice on success.
 func validateNoConflictMarkers(worktreePath string) []string {
 	var bad []string
-	_ = filepath.Walk(worktreePath, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	_ = filepath.WalkDir(worktreePath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return nil
 		}
-		if strings.Contains(p, ".git/") {
+		if d.IsDir() {
+			if p != worktreePath && isIgnoredScanDir(d.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !isSourceExt(p) {

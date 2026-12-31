@@ -24,17 +24,23 @@ func SafeJoin(root, rel string) (string, error) {
 	if joined == cleanRoot {
 		return joined, nil
 	}
-	if !strings.HasPrefix(joined, cleanRoot+string(filepath.Separator)) {
+	prefix := cleanRoot
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if !strings.HasPrefix(joined, prefix) {
 		return "", fmt.Errorf("path %q escapes root %q", rel, root)
 	}
 	return joined, nil
 }
 
-// ValidIdentifier returns true if s contains only [a-zA-Z0-9_.-]. Useful for
+// ValidIdentifier returns true if s is a safe single-component identifier
+// containing only [a-zA-Z0-9_.-], never ".", "..", containing "..", or
+// starting with "-" (which could be parsed as a CLI flag). Useful for
 // validating story IDs, agent IDs, and session names before using them in
-// filesystem paths or shell arguments.
+// filesystem paths, git branch names, or shell arguments.
 func ValidIdentifier(s string) bool {
-	if s == "" {
+	if s == "" || s == "." || s == ".." || s[0] == '-' || strings.Contains(s, "..") {
 		return false
 	}
 	for _, r := range s {
