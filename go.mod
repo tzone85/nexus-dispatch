@@ -17,9 +17,11 @@ go 1.26.1
 // go1.26.11 additionally clears GO-2026-6859 (net/http), which govulncheck
 // reports as called via web.Server.Start -> http.Server.Serve and the
 // notifier/update-checker HTTP clients.
-// With GOTOOLCHAIN=auto (default), older local installs fetch 1.26.11 on
+// go1.26.12 additionally clears GO-2026-7049, GO-2026-7051, and related
+// net/http HTTP/2 & IDNA CVEs surfaced by govulncheck.
+// With GOTOOLCHAIN=auto (default), older local installs fetch 1.26.12 on
 // first build instead of compiling against a vulnerable stdlib.
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.10

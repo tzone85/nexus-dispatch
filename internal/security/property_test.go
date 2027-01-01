@@ -15,7 +15,7 @@ func TestProperty_Severity_TotalOrderAndRoundTrip(t *testing.T) {
 			t.Fatalf("ParseSeverity(%q) = %v, want %v", ordered[i].String(), got, ordered[i])
 		}
 		for j := i + 1; j < len(ordered); j++ {
-			if !(ordered[i] < ordered[j]) {
+			if ordered[i] >= ordered[j] {
 				t.Fatalf("total order violated: %v not < %v", ordered[i], ordered[j])
 			}
 		}
