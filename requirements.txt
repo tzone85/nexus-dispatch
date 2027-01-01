@@ -10,3 +10,6 @@
 # the bridge args (search --results, wake-up, mine, ...) stable across
 # upstream upgrades — see internal/memory/bridge_args_test.go.
 mempalace==2.0.0
+# chromadb's default ONNX embedding function calls Tokenizer.enable_truncation,
+# which was removed in tokenizers 1.x; keep tokenizers on the 0.x line.
+tokenizers>=0.13.2,<1.0.0
