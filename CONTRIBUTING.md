@@ -102,13 +102,15 @@ chore: update dependencies
 
 1. Fork the repository
 2. Create a feature branch (`feat/my-feature` or `fix/my-bug`)
-3. Write tests for your changes
-4. Ensure all tests pass: `make test`
-5. Ensure linting passes: `make lint`
-6. Submit a PR with a clear description
+3. Keep each PR focused and **at most 20 changed files** — break larger work into smaller, independently reviewable PRs
+4. Write tests for your changes
+5. Ensure all tests pass: `make test`
+6. Ensure linting passes: `make lint`
+7. Submit a PR with a clear description
 
 ### PR Checklist
 
+- [ ] **≤ 20 changed files** (larger efforts split into focused chunks)
 - [ ] Tests added/updated
 - [ ] Documentation updated (if applicable)
 - [ ] No new linting warnings

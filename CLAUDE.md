@@ -156,6 +156,7 @@ qa:
 - Event-sourced: all state changes go through `EventStore.Append()` → `ProjectionStore.Project()`
 - Immutable data: create new objects, never mutate
 - File size: 200-400 lines typical, 800 max
+- **PR size: max 20 changed files per PR** (additions, modifications, and deletions combined). Break larger tasks into small, focused, independently reviewable PRs (e.g., separate performance, dead-code removal, bug/invariant fixes, and CI/dependency bumps) and check `git diff --name-only main...HEAD | wc -l` before opening a PR.
 - Tests: 80%+ coverage target, TDD preferred
 - CI: `go vet`, `go test -race`, coverage threshold (50% floor, ratcheting up)
 
