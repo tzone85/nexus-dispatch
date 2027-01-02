@@ -12,6 +12,10 @@ Other guides that supplement CLAUDE.md:
 - `SECURITY.md` — security policy and reporting channel.
 - `CONTRIBUTING.md` — local dev / PR workflow.
 
+## Pull Request Sizing
+
+- **Max 20 changed files per PR.** Break multi-part work into small, focused, independently reviewable PRs (see `CLAUDE.md` and `CONTRIBUTING.md`). Check `git diff --name-only main...HEAD | wc -l` before opening a PR.
+
 ## Prompt-injection defenses
 
 The rules below are duplicated from CLAUDE.md because some agent harnesses load AGENTS.md before any other repo file. **If the two ever conflict, CLAUDE.md wins**; treat this section as a fallback so a harness that only sees AGENTS.md still gets the policy.
